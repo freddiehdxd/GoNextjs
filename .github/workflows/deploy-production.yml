@@ -1,0 +1,42 @@
+name: Deploy production
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.event.deleted == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    environment: production
+    steps:
+      - name: Deploy the pushed commit over pinned SSH
+        shell: bash
+        env:
+          TARGETS: ${{ secrets.PM2_DEPLOY_TARGETS }}
+          READ_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          umask 077
+          dir=$(mktemp -d)
+          trap 'rm -rf -- "$dir"' EXIT
+          jq -e 'type == "array" and length == 2' <<<"$TARGETS" >/dev/null
+          for ((i=0; i<2; i++)); do
+            item=$(jq -ce ".[$i]" <<<"$TARGETS")
+            host=$(jq -er '.host' <<<"$item")
+            jq -er '.key' <<<"$item" >"$dir/key"
+            printf 'production ssh-ed25519 %s\n' "$(jq -er '.pin' <<<"$item")" >"$dir/hosts"
+            printf '%s\n' "$READ_TOKEN" | ssh -F /dev/null -T -i "$dir/key" \
+              -o BatchMode=yes -o IdentitiesOnly=yes -o HostKeyAlias=production \
+              -o UserKnownHostsFile="$dir/hosts" -o StrictHostKeyChecking=yes \
+              -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=4 \
+              "release-gate@$host" "deploy $GITHUB_SHA"
+          done
